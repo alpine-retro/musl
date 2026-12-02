@@ -43,6 +43,7 @@ weak_alias(dummy, __ldso_atfork);
 static void dummy_0(void) { }
 weak_alias(dummy_0, __tl_lock);
 weak_alias(dummy_0, __tl_unlock);
+weak_alias(dummy_0, __rseq_fork_child);
 
 pid_t fork(void)
 {
@@ -62,6 +63,7 @@ pid_t fork(void)
 	}
 	pthread_t self=__pthread_self(), next=self->next;
 	pid_t ret = _Fork();
+	if (!ret) __rseq_fork_child();
 	int errno_save = errno;
 	if (need_locks) {
 		if (!ret) {

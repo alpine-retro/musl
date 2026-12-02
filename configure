@@ -518,13 +518,15 @@ tryflag CFLAGS_AUTO -fdata-sections
 #
 # On x86, make sure we don't have incompatible instruction set
 # extensions enabled by default. This is bad for making static binaries.
-# We cheat and use i486 rather than i386 because i386 really does not
-# work anyway (issues with atomic ops).
+# This fork restores true 80386 support: atomics no longer require
+# cmpxchg (see arch/i386/atomic_arch.h), so the baseline is genuinely
+# i386. Compilers must not emit bswap/xadd/cmpxchg/cmov or newer
+# instructions in generated code either, hence -march=i386.
 # Some build environments pass -march and -mtune options via CC, so
 # check both CC and CFLAGS.
 #
 if test "$ARCH" = "i386" ; then
-fnmatch '-march=*|*\ -march=*' "$CC $CFLAGS" || tryldflag CFLAGS_AUTO -march=i486
+fnmatch '-march=*|*\ -march=*' "$CC $CFLAGS" || tryldflag CFLAGS_AUTO -march=i386
 fnmatch '-mtune=*|*\ -mtune=*' "$CC $CFLAGS" || tryldflag CFLAGS_AUTO -mtune=generic
 fi
 

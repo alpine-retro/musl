@@ -1619,8 +1619,18 @@ static void do_init_fini(struct dso **queue)
 	pthread_mutex_unlock(&init_fini_lock);
 }
 
+static void dummy_0_startinit(void) {}
+weak_alias(dummy_0_startinit, __rseq_late_init);
+
 void __libc_start_init(void)
 {
+	/*
+	 * On i386 this is the point where the CAS emulation tier can be
+	 * decided for dynamically linked applications: environ and auxv
+	 * are now visible, no user code has run yet, and the process is
+	 * still single-threaded. See src/thread/i386/rseq.c.
+	 */
+	__rseq_late_init();
 	do_init_fini(main_ctor_queue);
 	if (!__malloc_replaced && main_ctor_queue != builtin_ctor_queue)
 		free(main_ctor_queue);

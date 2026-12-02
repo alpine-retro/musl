@@ -32,6 +32,22 @@ struct pthread {
 #endif
 
 	/* Part 2 -- implementation details, non-ABI. */
+#ifdef __i386__
+	/*
+	 * Per-thread restartable-sequence control block (struct rseq in
+	 * uapi/linux/rseq.h). Used by the 80386-compatible CAS emulation;
+	 * see src/thread/i386/rseq.c and atomics.S. The fixed offset is
+	 * internal ABI of this fork: the assembly implementation accesses
+	 * this storage as %gs:40 for the rseq_cs low word, relying on
+	 * offsetof(struct pthread, rseq_space) == 32, which holds because
+	 * the i386 part-1 layout is self:4, dtv:4, prev:4, next:4,
+	 * sysinfo:4, canary:4 (no canary padding on i386). The forced
+	 * alignment propagates into struct pthread's alignment, which the
+	 * TLS machinery honors via MIN_TLS_ALIGN. Both facts are checked
+	 * by static assertions in src/thread/i386/rseq.c.
+	 */
+	unsigned char rseq_space[32] __attribute__((aligned(32)));
+#endif
 	int tid;
 	int errno_val;
 	volatile int detach_state;

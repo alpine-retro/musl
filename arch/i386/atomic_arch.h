@@ -1,68 +1,36 @@
+/*
+ * Atomic operations for the i386 port.
+ *
+ * This fork targets retro x86 hardware, including true 80386 systems
+ * which lack cmpxchg and xadd (both introduced with the 80486). All
+ * compare-and-swap based operations therefore go through an indirect
+ * implementation pointer, following the established musl model of the
+ * arm and sh ports:
+ *
+ *  - __a_cas_rseq: restartable-sequence emulation. Correct on 80386
+ *    (preemption and signal delivery are the only interference sources
+ *    there, and the kernel aborts the critical section for both) as
+ *    well as on modern SMP hardware running Linux >= 4.18.
+ *  - __a_cas_lock: xchg-spinlock emulation fallback for kernels
+ *    without rseq. Correct for multithreaded use but not
+ *    async-signal-safe (see atomics.S).
+ *
+ * Because emulated CAS is a multi-instruction sequence, no memory
+ * operation may bypass its discipline or the emulation would not be
+ * atomic. Consequently none of the single-instruction RMW primitives
+ * (lock cmpxchg/xadd/and/or/inc/dec, xchg) are defined here even on
+ * 80486+ where they would execute; everything is derived from a_cas
+ * in src/internal/atomic.h. This is a deliberate correctness-over-
+ * performance choice for a fork whose purpose is retro support.
+ *
+ * Bit-scan operations and the compiler barrier need no emulation.
+ */
+
 #define a_cas a_cas
+extern hidden int (*volatile __i386_cas_ptr)(volatile int *, int, int);
 static inline int a_cas(volatile int *p, int t, int s)
 {
-	__asm__ __volatile__ (
-		"lock ; cmpxchg %3, %1"
-		: "=a"(t), "=m"(*p) : "a"(t), "r"(s) : "memory" );
-	return t;
-}
-
-#define a_swap a_swap
-static inline int a_swap(volatile int *p, int v)
-{
-	__asm__ __volatile__(
-		"xchg %0, %1"
-		: "=r"(v), "=m"(*p) : "0"(v) : "memory" );
-	return v;
-}
-
-#define a_fetch_add a_fetch_add
-static inline int a_fetch_add(volatile int *p, int v)
-{
-	__asm__ __volatile__(
-		"lock ; xadd %0, %1"
-		: "=r"(v), "=m"(*p) : "0"(v) : "memory" );
-	return v;
-}
-
-#define a_and a_and
-static inline void a_and(volatile int *p, int v)
-{
-	__asm__ __volatile__(
-		"lock ; and %1, %0"
-		: "=m"(*p) : "r"(v) : "memory" );
-}
-
-#define a_or a_or
-static inline void a_or(volatile int *p, int v)
-{
-	__asm__ __volatile__(
-		"lock ; or %1, %0"
-		: "=m"(*p) : "r"(v) : "memory" );
-}
-
-#define a_inc a_inc
-static inline void a_inc(volatile int *p)
-{
-	__asm__ __volatile__(
-		"lock ; incl %0"
-		: "=m"(*p) : "m"(*p) : "memory" );
-}
-
-#define a_dec a_dec
-static inline void a_dec(volatile int *p)
-{
-	__asm__ __volatile__(
-		"lock ; decl %0"
-		: "=m"(*p) : "m"(*p) : "memory" );
-}
-
-#define a_store a_store
-static inline void a_store(volatile int *p, int x)
-{
-	__asm__ __volatile__(
-		"mov %1, %0 ; lock ; orl $0,(%%esp)"
-		: "=m"(*p) : "r"(x) : "memory" );
+	return __i386_cas_ptr(p, t, s);
 }
 
 #define a_barrier a_barrier
@@ -71,9 +39,26 @@ static inline void a_barrier()
 	__asm__ __volatile__( "" : : : "memory" );
 }
 
+/*
+ * a_store must not bypass the CAS discipline: in the lock-emulation
+ * fallback a plain store could interleave inside an emulated CAS
+ * critical section on the same word. Routing it through a_swap (which
+ * is a CAS loop) keeps all RMW operations uniform. The seq-cst store
+ * fence of the hardware implementation is not needed since every
+ * atomic operation is already built on full-barrier CAS.
+ */
+#define a_store a_store
+static inline void a_store(volatile int *p, int x)
+{
+	int old;
+	do old = *p;
+	while (a_cas(p, old, x) != old);
+}
+
 #define a_spin a_spin
 static inline void a_spin()
 {
+	/* pause is rep nop on pre-SSE2 hardware: a harmless no-op. */
 	__asm__ __volatile__( "pause" : : : "memory" );
 }
 
