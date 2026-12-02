@@ -7,13 +7,20 @@
  * implementation pointer, following the established musl model of the
  * arm and sh ports:
  *
- *  - __a_cas_rseq: restartable-sequence emulation. Correct on 80386
- *    (preemption and signal delivery are the only interference sources
- *    there, and the kernel aborts the critical section for both) as
- *    well as on modern SMP hardware running Linux >= 4.18.
- *  - __a_cas_lock: xchg-spinlock emulation fallback for kernels
- *    without rseq. Correct for multithreaded use but not
- *    async-signal-safe (see atomics.S).
+ *  - __a_cas_native: lock cmpxchg on 80486 and newer. Correct on UP
+ *    and SMP, including process-shared objects.
+ *  - __a_cas_rseq: restartable-sequence emulation. Correct only on
+ *    uniprocessor 80386 hardware (preemption and signal delivery are
+ *    the only interference sources there, and the kernel aborts the
+ *    critical section for both). It is NOT a general CAS primitive on
+ *    SMP: another CPU can modify the target concurrently, and no
+ *    memory barrier changes that. It is therefore never selected on
+ *    80486+ hardware, and forcing it there is fatal.
+ *
+ * There is no xchg-spinlock fallback: its locks are process-private
+ * and cannot serialize cross-process atomics, nor is it
+ * async-signal-safe. A 80386 without usable rseq has no correct CAS
+ * implementation and fails closed at startup (see rseq.c).
  *
  * Because emulated CAS is a multi-instruction sequence, no memory
  * operation may bypass its discipline or the emulation would not be

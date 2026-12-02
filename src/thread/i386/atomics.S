@@ -1,11 +1,12 @@
 /*
  * i386 atomic compare-and-swap implementations.
  *
- * Three implementations are provided and selected at runtime through
+ * Two implementations are provided and selected at runtime through
  * __i386_cas_ptr (defined in rseq.c):
  *
  *   __a_cas_native - lock cmpxchg, for 80486 and newer CPUs (including
- *                  all modern hardware). Correct on UP and SMP.
+ *                  all modern hardware). Correct on UP and SMP,
+ *                  including process-shared objects.
  *
  *   __a_cas_rseq - restartable-sequence emulation, for true 80386
  *                  systems running a kernel with rseq (Linux >= 4.18).
@@ -15,14 +16,13 @@
  *                  aborts the critical section for both. NOT correct
  *                  on SMP, because nothing prevents a simultaneous
  *                  store from another CPU, which is why this tier is
- *                  never auto-selected on 80486+ hardware.
+ *                  never selected on 80486+ hardware and an override
+ *                  forcing it there is rejected.
  *
- *   __a_cas_lock - xchg-striped-spinlock emulation fallback, for 80386
- *                  systems whose kernels lack rseq. Correct for
- *                  multithreaded use even on SMP, but NOT
- *                  async-signal-safe: a signal handler interrupting a
- *                  CAS critical section and itself performing a CAS on
- *                  the same lock stripe deadlocks.
+ * No xchg-striped lock fallback is provided: process-private lock
+ * words cannot serialize atomics on objects shared between processes
+ * and are not async-signal-safe. A 80386 without usable rseq has no
+ * correct CAS implementation and fails closed at startup.
  *
  * All use the standard musl a_cas contract: returns the initial value
  * of *p; if it equaled t, s has been stored to *p.
@@ -74,9 +74,10 @@ __a_cas_rseq:
 	/*
 	 * Success path. The locked operation is a StoreLoad fence so
 	 * that the emulated CAS keeps the full barrier semantics musl
-	 * expects of a_cas even on SMP systems, where plain TSO stores
-	 * would allow later loads to bypass the commit. It sits outside
-	 * the critical section; atomicity does not depend on it.
+	 * expects of a_cas. This tier runs only on uniprocessor 386
+	 * hardware; the fence does not provide SMP atomicity, which is
+	 * why the backend is never selected there. It sits outside the
+	 * critical section; atomicity does not depend on it.
 	 */
 	lock ; orl $0, (%esp)
 	/* disarm and return old in eax */
@@ -118,53 +119,6 @@ __a_cas_rseq:
 	.long .Lcs_end - .Lcs_start, 0
 	.long .Lcas_abort, 0
 	.popsection
-
-/* ------------------------------------------------------------------ */
-/* xchg spinlock emulation CAS (fallback for kernels without rseq)     */
-/* ------------------------------------------------------------------ */
-
-.global __a_cas_lock
-.hidden __a_cas_lock
-.type __a_cas_lock,@function
-__a_cas_lock:
-	push %ebx
-	push %esi
-	call 1f
-1:	pop %ebx
-	addl $(.Lcas_locks - 1b), %ebx
-	mov 12(%esp), %ecx	/* p */
-	/* lock stripe = ((uintptr_t)p >> 2) & 63 */
-	mov %ecx, %eax
-	shr $2, %eax
-	and $63, %eax
-	lea (%ebx,%eax,4), %ebx	/* ebx = &locks[stripe] */
-.Lacquire:
-	mov $1, %eax
-	xchg %eax, (%ebx)	/* atomic even on 80386 */
-	test %eax, %eax
-	jnz .Lspinwait
-	/* critical section: plain load / compare / store */
-	mov (%ecx), %eax	/* old = *p */
-	cmpl 16(%esp), %eax	/* t */
-	jne .Lrelease
-	mov 20(%esp), %edx	/* s */
-	mov %edx, (%ecx)
-.Lrelease:
-	movl $0, (%ebx)		/* release; x86 TSO makes this safe */
-	pop %esi
-	pop %ebx
-	ret
-.Lspinwait:
-	pause			/* rep nop on pre-SSE2; hint only */
-	mov (%ebx), %eax
-	test %eax, %eax
-	jnz .Lspinwait
-	jmp .Lacquire
-
-	.section .bss
-	.balign 32
-.Lcas_locks:
-	.zero 256		/* 64 striped locks */
 
 /* ------------------------------------------------------------------ */
 /* native cmpxchg CAS (80486 and later)                                */

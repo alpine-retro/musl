@@ -15,7 +15,7 @@ are preemption and signal delivery — exactly the events the Linux
 `rseq` (restartable sequences, since 4.18) facility aborts critical
 sections for.
 
-## The three implementation tiers
+## The two implementation tiers
 
 `a_cas` is dispatched through a process-wide indirect pointer
 (`__i386_cas_ptr`), following the established musl model of the arm
@@ -24,9 +24,8 @@ before any thread can exist:
 
 | tier   | implementation        | selected when                     | correctness |
 |--------|-----------------------|-----------------------------------|-------------|
-| native | `lock cmpxchg`        | CPU is 80486+ (auto)              | UP and SMP  |
+| native | `lock cmpxchg`        | CPU is 80486+ (auto)              | UP and SMP, process-shared |
 | rseq   | rseq critical section | true 80386, kernel has rseq (auto)| UP only     |
-| lock   | xchg striped spinlock | 80386 without rseq (fallback)     | threads safe even on SMP, **not async-signal-safe** |
 
 Why the rseq tier is never auto-selected on 486+ CPUs: rseq only
 serializes against preemption, migration and signal delivery on the
@@ -34,17 +33,26 @@ executing CPU. It provides no protection against simultaneous stores
 from another CPU, so it is not a correct CAS primitive on SMP. On a
 uniprocessor 386 those other CPUs don't exist, and rseq provides
 exactly the needed semantics — including async-signal safety, which
-POSIX requires of `sem_post` and which the lock fallback cannot
-provide.
+POSIX requires of `sem_post`.
+
+There is no xchg-striped lock fallback. Its lock words live in
+process-private memory, so it cannot serialize atomics on objects
+shared between processes (PTHREAD_PROCESS_SHARED mutexes, shared
+memory counters, semaphores), and it is not async-signal-safe. A true
+80386 whose kernel provides no usable rseq therefore has no correct
+CAS implementation: the process fails closed at startup rather than
+silently corrupting memory.
 
 CPU detection uses the EFLAGS AC-bit test: bit 18 of EFLAGS is stuck
 at zero on the 386 and modifiable on the 486+. No `cpuid` (absent on
 the 386) and no kernel help is needed.
 
 For testing, the tier can be forced with
-`MUSL_I386_CAS=native|rseq|lock` (ignored under AT_SECURE). Forcing
-`rseq` on SMP hardware is only meaningful under single-CPU affinity
-(e.g. `taskset -c 0`).
+`MUSL_I386_CAS=native|rseq` (ignored under AT_SECURE). Forcing a tier
+that is incorrect on the running CPU is fatal: `native` on a 386 and
+`rseq` on a 486+ are rejected instead of installed. The old `lock`
+value is rejected as well. A test override can never leave the
+process running with an unsafe backend.
 
 ## Uniform discipline
 
@@ -79,10 +87,11 @@ instructions.
   unregistered before registering the new one. The brief inconsistent
   window is confined to early ldso startup where no user signal
   handlers, no other threads, and no atomic operations exist.
-- If the kernel lacks rseq (ENOSYS/seccomp/misaligned), the tier
-  silently degrades to the lock fallback. If the kernel has rseq but
-  registration of a created thread fails, the process crashes rather
-  than corrupting memory.
+- If the kernel lacks usable rseq (ENOSYS/seccomp/misaligned), the
+  process fails closed: there is no correct CAS backend for a 386
+  without it. Any registration failure, including on a created thread
+  or in a fork child, is likewise fatal rather than silently leaving
+  an unregistered thread executing `__a_cas_rseq`.
 
 ## Building
 
@@ -103,16 +112,21 @@ kernel tree already provides it, so musl needs no soft-float changes.
 Built with GCC 11.2.1 (`-march=i386`), validated on an x86_64 host
 running 32-bit binaries:
 
-- Static and dynamic linking, all four tiers: contended pthread mutex
-  counters exact across 6 threads, `sem_post` from a signal handler at
-  500 Hz while the main thread hammers atomics, semaphore ping-pong,
-  malloc/free churn, fork-child threads. All pass.
+- The original tiered implementation was built with GCC 11.2.1
+  (`-march=i386`) and validated on an x86_64 host running 32-bit
+  binaries: static and dynamic linking, contended pthread mutex
+  counters, `sem_post` from a signal handler at 500 Hz, semaphore
+  ping-pong, malloc/free churn and fork-child threads.
 - rseq tier exercised under `taskset -c 0` (UP semantics): instrumented
   abort counter confirmed kernel aborts fire and restart correctly
   (69 observed aborts in 60.8M critical sections, results exact).
   Kernel rseq semantics for 32-bit compat tasks independently verified
   with a bare-metal test.
-- Fallback (lock) tier exercised on SMP both forced and through
-  rseq-ENOSYS degradation: correct under full contention.
 - Auto-detection on modern hardware selects native; no rseq
   registration occurs (verified by syscall probing).
+
+The xchg-striped lock tier and its validation results have been
+removed: it could not provide inter-process atomicity and was not
+async-signal-safe. The remaining configurations (native on 486+, rseq
+on UP 386, and the fail-closed rejection paths) must be revalidated
+before release.
