@@ -16,6 +16,7 @@ weak_alias(dummy_0, __pthread_tsd_run_dtors);
 weak_alias(dummy_0, __do_orphaned_stdio_locks);
 weak_alias(dummy_0, __dl_thread_cleanup);
 weak_alias(dummy_0, __membarrier_init);
+weak_alias(dummy_0, __rseq_thread_init);
 
 static int tl_lock_count;
 static int tl_lock_waiters;
@@ -194,6 +195,7 @@ struct start_args {
 static int start(void *p)
 {
 	struct start_args *args = p;
+	__rseq_thread_init();
 	int state = args->control;
 	if (state) {
 		if (a_cas(&args->control, 1, 2)==1)
@@ -212,6 +214,7 @@ static int start_c11(void *p)
 {
 	struct start_args *args = p;
 	int (*start)(void*) = (int(*)(void*)) args->start_func;
+	__rseq_thread_init();
 	__pthread_exit((void *)(uintptr_t)start(args->start_arg));
 	return 0;
 }

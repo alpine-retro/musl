@@ -11,9 +11,23 @@
 
 volatile int __thread_list_lock;
 
+static void dummy_pthread(pthread_t t) {}
+weak_alias(dummy_pthread, __rseq_init_tp);
+
+/*
+ * Previous thread pointer installed by __init_tp, for rseq
+ * re-registration bookkeeping. This cannot be read back from the
+ * thread pointer register because the compiler is entitled to
+ * speculate that load ahead of any guard, and on the first call no
+ * thread pointer exists at all. Only the main thread ever passes
+ * through here; created threads use clone and never call __init_tp.
+ */
+static pthread_t init_tp_prev;
+
 int __init_tp(void *p)
 {
 	pthread_t td = p;
+	pthread_t old_tp = init_tp_prev;
 	td->self = td;
 	int r = __set_thread_area(TP_ADJ(p));
 	if (r < 0) return -1;
@@ -24,6 +38,8 @@ int __init_tp(void *p)
 	td->robust_list.head = &td->robust_list.head;
 	td->sysinfo = __sysinfo;
 	td->next = td->prev = td;
+	__rseq_init_tp(old_tp);
+	init_tp_prev = td;
 	return 0;
 }
 
